@@ -267,6 +267,25 @@ class Store:
                 (endpoint_id, since_ts)).fetchall()
         return [dict(r) for r in rows]
 
+    def export_rows(self, start_ts: float, end_ts: float,
+                    endpoint_id: Optional[int] = None) -> List[dict]:
+        """All samples in [start_ts, end_ts], oldest first, with endpoint info."""
+        sql = ("SELECT s.ts, s.seq, s.rtt_ms, s.lost, e.id AS endpoint_id, "
+               "e.host AS host, e.name AS name, e.probe_type AS probe_type, "
+               "COALESCE(a.name, '') AS agent "
+               "FROM samples s "
+               "JOIN endpoints e ON e.id = s.endpoint_id "
+               "LEFT JOIN agents a ON a.id = e.agent_id "
+               "WHERE s.ts >= ? AND s.ts <= ?")
+        params: List = [start_ts, end_ts]
+        if endpoint_id is not None:
+            sql += " AND s.endpoint_id = ?"
+            params.append(endpoint_id)
+        sql += " ORDER BY s.ts, s.id"
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
     # ------------------------------------------------------------------- pruning
     def prune(self, endpoint_id: int, keep_newer_than_ts: float):
         with self._lock:

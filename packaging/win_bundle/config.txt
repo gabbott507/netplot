@@ -1,0 +1,7 @@
+# netplot agent configuration
+# Edit these two lines, then run run-agent.bat (foreground) or install-service.bat (auto-start).
+SERVER=https://netplot.pdulab.org
+TOKEN=PASTE_YOUR_AGENT_TOKEN_HERE
+# CSV log of lost probes, written next to this file. Set LOGFILE=off to disable.
+# Rotated at 5 MB (loss-log.csv.1 ... .3), so it can run indefinitely.
+LOGFILE=loss-log.csv

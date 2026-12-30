@@ -17,10 +17,11 @@ from .traceroute import run_trace
 
 class Monitor:
     def __init__(self, store: Store, retention_days: float = 7.0,
-                 hop_interval: float = 60.0):
+                 hop_interval: float = 60.0, loss_log=None):
         self.store = store
         self.retention_days = retention_days
         self.hop_interval = hop_interval
+        self.loss_log = loss_log
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: dict[int, asyncio.Task] = {}
         self._hop_tasks: dict[int, asyncio.Task] = {}
@@ -92,6 +93,8 @@ class Monitor:
         def emit(result):
             self.store.insert_sample(
                 eid, result.ts, result.seq, result.rtt_ms, result.lost)
+            if self.loss_log is not None:
+                self.loss_log.record(ep, result)
 
         if ep["probe_type"] == "tcp":
             timeout = max(2.0, interval)

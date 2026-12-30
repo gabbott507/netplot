@@ -27,6 +27,7 @@ import time
 import urllib.request
 from typing import List, Optional, Tuple
 
+from .losslog import LossLog
 from .probes import icmp_loop, tcp_loop
 from .traceroute import run_trace
 
@@ -130,10 +131,12 @@ class Outbox:
 
 class Agent:
     def __init__(self, server: str, token: str, db_path: str,
-                 config_interval: float = 30.0, flush_interval: float = 5.0):
+                 config_interval: float = 30.0, flush_interval: float = 5.0,
+                 loss_log_path: Optional[str] = None):
         self.server = server.rstrip("/")
         self.token = token
         self.outbox = Outbox(db_path)
+        self.loss_log = LossLog(loss_log_path) if loss_log_path else None
         self.config_interval = config_interval
         self.flush_interval = flush_interval
         self.hop_interval = 30.0
@@ -180,6 +183,8 @@ class Agent:
                 await asyncio.sleep(10)
 
         self.hop_interval = cfg.get("hop_interval", 30.0)
+        if self.loss_log is not None:
+            self.loss_log.agent = cfg["agent"]["name"]
         self.sync_endpoints(cfg["config"]["endpoints"])
         print(f"agent: connected as '{cfg['agent']['name']}' on {platform.system()}"
               f" (os={os.name}) with {len(cfg['config']['endpoints'])} managed endpoint(s)")
@@ -205,6 +210,8 @@ class Agent:
         for eid in list(self._probe_tasks):
             if eid not in live:
                 self._stop(eid)
+                if self.loss_log is not None:
+                    self.loss_log.reset(eid)
         self.outbox.drop_endpoints(live)
 
     def _stop(self, eid: int):
@@ -221,6 +228,8 @@ class Agent:
         def emit(result):
             self.outbox.append_sample(
                 ep["id"], result.ts, result.seq, result.rtt_ms, result.lost)
+            if self.loss_log is not None:
+                self.loss_log.record(ep, result)
         interval = ep["interval"] or 1.0
         if ep["probe_type"] == "tcp":
             await tcp_loop(ep["host"], ep["port"] or 443, interval,
@@ -298,12 +307,16 @@ class Agent:
             except asyncio.CancelledError:
                 pass
         self.outbox.close()
+        if self.loss_log is not None:
+            self.loss_log.close()
 
 
 async def run_agent(server: str, token: str, db_path: str,
-                    config_interval: float, flush_interval: float):
+                    config_interval: float, flush_interval: float,
+                    loss_log_path: Optional[str] = None):
     os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-    agent = Agent(server, token, db_path, config_interval, flush_interval)
+    agent = Agent(server, token, db_path, config_interval, flush_interval,
+                  loss_log_path=loss_log_path)
     try:
         await agent.run()
     except (KeyboardInterrupt, asyncio.CancelledError):

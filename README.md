@@ -173,6 +173,8 @@ python3 -m netplot agent --server URL --token TOK   # run a remote agent
         --config-interval SEC    how often to pull its assignment (default 30)
         --flush-interval SEC     how often to push buffered data (default 5)
         --buffer PATH            local SQLite buffer (default ~/.netplot/agent-buffer.db)
+        --loss-log PATH          CSV log of lost probes (default ~/.netplot/loss-log.csv; 'off' disables)
+python3 -m netplot export [--endpoint ID] [--hours H | --from EPOCH --to EPOCH] [--out FILE]
 ```
 
 Server options:
@@ -183,6 +185,7 @@ Server options:
 --db PATH        SQLite database (default ~/.netplot/netplot.db)
 --retention-days N   how long to keep history (default 7)
 --hop-interval S     seconds between automatic route (hop) traces (default 30; 0 disables)
+--loss-log PATH      CSV log of lost probes for the local monitor (default off)
 ```
 
 ## HTTP API
@@ -196,6 +199,7 @@ Server options:
 | POST | `/api/endpoints/enable`    | Pause/resume `{id, enabled}` |
 | DELETE| `/api/endpoints?endpoint=` | Remove endpoint + history |
 | GET  | `/api/samples?endpoint=&window=` | Recent samples (seconds) |
+| GET  | `/api/export?endpoint=&window=` | CSV download of recorded samples (`from`/`to` epochs also accepted) |
 | GET  | `/api/summary?endpoint=&window=` | Min/avg/max/loss%/jitter |
 | GET  | `/api/trace?host=`         | Run one traceroute |
 | GET  | `/api/route?endpoint=&window=` | Per-hop route stats (min/avg/max/loss%) |
@@ -204,6 +208,49 @@ Server options:
 | DELETE | `/api/agents?agent=` | Delete an agent + its endpoints/data |
 | POST | `/api/agent/config` | Agent pulls its assignment (token auth) |
 | POST | `/api/agent/ingest` | Agent pushes samples/hops (token auth) |
+
+## Loss logging and export
+
+The chart marks losses with red X marks, but the dashboard alone does not say
+exactly *when* a drop happened. Two things fix that:
+
+**Per-agent CSV loss log.** The agent (and the server's own monitor, when given
+`--loss-log`) writes a plain CSV file with an exact timestamp for every lost
+probe, plus a `recovered` row when the host answers again. It is append-only,
+rotates at 5 MB (keeping `loss-log.csv.1` … `.3`) and is written locally, so it
+keeps working while the server is unreachable. Default path:
+`~/.netplot/loss-log.csv` for the CLI; the Windows bundle sets `LOGFILE=` in
+`config.txt` (default `loss-log.csv`, set `off` to disable).
+
+```
+ts_local,ts_utc,event,agent,host,probe,seq,lost_streak,loss_started_local,outage_seconds,rtt_ms,last_good_rtt_ms
+2026-12-30T12:18:20.042-06:00,2026-12-30T18:18:20.042+00:00,loss,wintest,8.8.8.8,icmp,11,1,2026-12-30T12:18:20.042-06:00,0.000,,14.2
+2026-12-30T12:18:21.044-06:00,2026-12-30T18:18:21.044+00:00,loss,wintest,8.8.8.8,icmp,12,2,2026-12-30T12:18:20.042-06:00,1.002,,14.2
+2026-12-30T12:18:25.061-06:00,2026-12-30T18:18:25.061+00:00,recovered,wintest,8.8.8.8,icmp,16,5,2026-12-30T12:18:20.042-06:00,5.019,15.7,14.2
+```
+
+- `loss` row — one line per failed probe: `lost_streak` counts consecutive
+  losses, `loss_started_local` is when the outage began, `outage_seconds` is how
+  long it has lasted, `last_good_rtt_ms` is the RTT just before it started.
+- `recovered` row — first successful probe after an outage: `lost_streak` is
+  the total packets lost in that outage, `outage_seconds` its duration and
+  `rtt_ms` the recovery RTT.
+- Timestamps include milliseconds, the local UTC offset and a parallel UTC
+  column, so the file can be mailed to an ISP without timezone ambiguity.
+
+**Export from the server.** Everything the server has recorded can be
+downloaded as CSV (one row per probe, latency and loss, `lost` = `yes`/`no`):
+
+- dashboard: the **Export CSV** button downloads the endpoint and window
+  currently selected;
+- API: `GET /api/export?endpoint=<id>&window=<seconds>` (or `&from=<epoch>&to=<epoch>`,
+  `endpoint` optional to export all endpoints);
+- CLI on the server: `python3 -m netplot export --endpoint 3 --hours 24 --out loss.csv`
+  (or `--from`/`--to` epoch seconds; `--out -` prints to stdout).
+
+The dashboard also shows a **Loss events** panel listing every run of lost
+probes in the selected window with exact local start/end times, duration and
+packet count.
 
 ## Notes & limitations
 
@@ -229,12 +276,16 @@ netplot/
     monitor.py     orchestration: one loop per endpoint, pruning
     store.py       SQLite layer
     stats.py       min/avg/max, loss%, jitter computation
+    losslog.py     CSV log of lost probes (loss + recovery rows)
+    export.py      CSV export of recorded samples
     server.py      threaded HTTP server + JSON API
     traceroute.py  per-hop route tracing (traceroute / tracert)
     agent.py       remote agent: pulls config, probes, pushes results
     web/index.html dashboard (canvas chart, no CDN)
     __main__.py    CLI entry point
-  packaging/       PyInstaller spec + build script for a Windows .exe
+  packaging/       PyInstaller spec + build script for a Windows .exe,
+                   win_bundle/ launcher templates, update_bundle.py to refresh
+                   the embedded-Python agent zip
   docker-compose.yml, Dockerfile
   README.md
 ```

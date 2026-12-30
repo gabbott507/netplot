@@ -18,8 +18,11 @@ import asyncio
 import os
 import sys
 import threading
+import time
 
 from .agent import run_agent
+from .export import write_samples_csv
+from .losslog import LossLog
 from .monitor import Monitor
 from .server import Handler, NetPlotServer
 from .store import Store
@@ -80,16 +83,39 @@ def cmd_agent_add(args):
 
 
 def cmd_agent(args):
+    loss_log = args.loss_log
+    if loss_log and loss_log.strip().lower() in ("off", "none", "no", "0", "-"):
+        loss_log = None
+    elif loss_log:
+        loss_log = os.path.expanduser(loss_log)
     asyncio.run(run_agent(args.server, args.token, args.buffer,
-                         args.config_interval, args.flush_interval))
+                         args.config_interval, args.flush_interval,
+                         loss_log_path=loss_log))
+
+
+def cmd_export(args):
+    store = Store(_get_db(args))
+    end_ts = args.to or time.time()
+    start_ts = args.from_ts or (end_ts - args.hours * 3600)
+    rows = store.export_rows(start_ts, end_ts, args.endpoint)
+    if args.out == "-":
+        n = write_samples_csv(rows, sys.stdout)
+    else:
+        with open(args.out, "w", newline="", encoding="utf-8") as fh:
+            n = write_samples_csv(rows, fh)
+        print(f"wrote {n} sample(s) to {args.out}")
+    store.close()
 
 
 def run_server(args):
     db_path = os.path.expanduser(_get_db(args))
     os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
     store = Store(db_path)
+    loss_log = None
+    if args.loss_log and args.loss_log.strip().lower() not in ("off", "none", "no", "0", "-"):
+        loss_log = LossLog(os.path.expanduser(args.loss_log), agent="local")
     monitor = Monitor(store, retention_days=args.retention_days,
-                      hop_interval=args.hop_interval)
+                      hop_interval=args.hop_interval, loss_log=loss_log)
 
     def run_monitor():
         asyncio.run(monitor.start())
@@ -144,6 +170,21 @@ def main(argv=None):
                       help="local SQLite buffer path")
     p_ag.add_argument("--config-interval", type=float, default=30.0)
     p_ag.add_argument("--flush-interval", type=float, default=5.0)
+    p_ag.add_argument("--loss-log", default=os.path.expanduser("~/.netplot/loss-log.csv"),
+                      help="CSV log of lost probes (default ~/.netplot/loss-log.csv; "
+                           "'off' to disable)")
+
+    p_ex = sub.add_parser("export", help="export recorded samples as CSV")
+    p_ex.add_argument("--endpoint", type=int, default=None,
+                      help="endpoint id (default: all endpoints)")
+    p_ex.add_argument("--hours", type=float, default=24.0,
+                      help="how many hours back from now (default 24)")
+    p_ex.add_argument("--from", dest="from_ts", type=float, default=None,
+                      help="start of the range (epoch seconds)")
+    p_ex.add_argument("--to", type=float, default=None,
+                      help="end of the range (epoch seconds; default now)")
+    p_ex.add_argument("--out", default="-",
+                      help="output file (default: stdout)")
 
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
@@ -154,6 +195,9 @@ def main(argv=None):
                         help="dashboard login username (or NETPLOT_USER)")
     parser.add_argument("--password", default=None,
                         help="dashboard login password (or NETPLOT_PASSWORD)")
+    parser.add_argument("--loss-log", default=None,
+                        help="CSV log of lost probes for the local monitor "
+                             "(default off)")
 
     args = parser.parse_args(argv)
     if args.cmd == "add":
@@ -166,6 +210,8 @@ def main(argv=None):
         cmd_agent(args)
     elif args.cmd == "agent-add":
         cmd_agent_add(args)
+    elif args.cmd == "export":
+        cmd_export(args)
     else:
         run_server(args)
 

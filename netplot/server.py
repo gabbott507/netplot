@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import secrets
@@ -12,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
+from .export import write_samples_csv
 from .monitor import Monitor
 from .stats import hop_stats, summarize
 from .store import Store
@@ -181,6 +183,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._samples()
             elif path == "/api/summary":
                 self._summary()
+            elif path == "/api/export":
+                self._export()
             elif path == "/api/route":
                 self._route()
             elif path == "/api/trace":
@@ -223,6 +227,39 @@ class Handler(BaseHTTPRequestHandler):
         samples = self.svr.store.fetch_samples(eid, since)
         self._json({"endpoint": eid, "window": self._window(),
                     "summary": summarize(samples)})
+
+    def _export(self):
+        """Download recorded samples as CSV: ?endpoint=&window= (or &from=&to=)."""
+        q = parse_qs(urlparse(self.path).query)
+        eid = self._endpoint_id()
+        now = time.time()
+        try:
+            to_ts = float(q["to"][0]) if "to" in q else now
+            from_ts = (float(q["from"][0]) if "from" in q
+                       else to_ts - float(q.get("window", ["3600"])[0]))
+        except ValueError:
+            self._json({"error": "bad time range"}, 400)
+            return
+        rows = self.svr.store.export_rows(from_ts, to_ts, eid)
+        buf = io.StringIO()
+        write_samples_csv(rows, buf)
+        body = buf.getvalue().encode()
+        label = "all"
+        if eid is not None:
+            ep = self.svr.store.get_endpoint(eid)
+            if ep:
+                label = ep["host"] or f"endpoint{eid}"
+        safe = "".join(c if (c.isalnum() or c in "-_.") else "_" for c in label)
+        name = (f"netplot-{safe}-"
+                f"{time.strftime('%Y%m%d-%H%M', time.localtime(from_ts))}-"
+                f"{time.strftime('%Y%m%d-%H%M', time.localtime(to_ts))}.csv")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _route(self):
         eid = self._endpoint_id()
