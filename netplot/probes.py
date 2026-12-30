@@ -27,16 +27,33 @@ class ProbeResult:
     seq: int
     rtt_ms: Optional[float] = None
     lost: bool = False
+    # why the probe failed: "timeout" (no reply at all), "unreachable:<src>",
+    # "ttl_expired:<src>", "transmit_failed", "general_failure", "error:<name>"
+    reason: Optional[str] = None
 
 
 # Linux/macOS iputils ping lines:
 #   "... icmp_seq=12 ... time=34.5 ms"   and   "no answer yet for icmp_seq=12"
 _REPLY_RE = re.compile(r"icmp_seq=(\d+).*?time=([0-9.]+)")
 _OSS_RE = re.compile(r"no answer yet for icmp_seq=(\d+)")
+# "From 192.168.1.1 icmp_seq=7 Destination Host Unreachable"
+_POSIX_UNREACH_RE = re.compile(
+    r"From ([^\s]+) icmp_seq=(\d+)\s+(.*(?:[Uu]nreachable|[Ee]xceeded).*)")
 
 # Windows ping.exe replies:
 #   "Reply from 1.1.1.1: bytes=32 time=30ms TTL=59"  (time= or time<)
 _WIN_REPLY_RE = re.compile(r"Reply from .*?time[=<]([\d.]+)\s*ms")
+# "Reply from 192.168.1.1: Destination host unreachable." (no time= field)
+_WIN_ERR_RE = re.compile(r"Reply from ([^\s:]+):\s*(.+)")
+
+
+def _classify_error(src: str, text: str) -> str:
+    low = text.lower()
+    if "unreachable" in low:
+        return f"unreachable:{src}"
+    if "expired in transit" in low or "time to live" in low:
+        return f"ttl_expired:{src}"
+    return f"error:{src}:{text.strip()[:60]}"
 
 
 def _terminate(proc: asyncio.subprocess.Process):
@@ -70,6 +87,7 @@ async def _icmp_posix_loop(host, interval, emit, stop):
             continue
 
         try:
+            unreachable_seq = {}
             async for raw in proc.stdout:
                 line = raw.decode(errors="replace").strip()
                 m = _REPLY_RE.search(line)
@@ -77,9 +95,21 @@ async def _icmp_posix_loop(host, interval, emit, stop):
                     emit(ProbeResult(time.time(), int(m.group(1)),
                                      rtt_ms=float(m.group(2))))
                     continue
+                m3 = _POSIX_UNREACH_RE.search(line)
+                if m3:
+                    seq_no = int(m3.group(2))
+                    unreachable_seq[seq_no] = True
+                    emit(ProbeResult(time.time(), seq_no, lost=True,
+                                     reason=_classify_error(m3.group(1),
+                                                            m3.group(3))))
+                    continue
                 m2 = _OSS_RE.search(line)
                 if m2:
-                    emit(ProbeResult(time.time(), int(m2.group(1)), lost=True))
+                    seq_no = int(m2.group(1))
+                    if unreachable_seq.pop(seq_no, None):
+                        continue
+                    emit(ProbeResult(time.time(), seq_no, lost=True,
+                                     reason="timeout"))
             await proc.wait()
         except asyncio.CancelledError:
             _terminate(proc)
@@ -111,9 +141,25 @@ async def _icmp_windows_loop(host, emit, stop):
                     emit(ProbeResult(time.time(), seq, rtt_ms=float(m.group(1))))
                     continue
                 low = line.lower()
-                if "timed out" in low or "unreachable" in low or "no reply" in low:
+                if "timed out" in low or "no reply" in low:
                     seq += 1
-                    emit(ProbeResult(time.time(), seq, lost=True))
+                    emit(ProbeResult(time.time(), seq, lost=True,
+                                     reason="timeout"))
+                    continue
+                me = _WIN_ERR_RE.search(line)
+                if me and ("unreachable" in low or "expired" in low
+                           or "time to live" in low):
+                    seq += 1
+                    emit(ProbeResult(time.time(), seq, lost=True,
+                                     reason=_classify_error(me.group(1),
+                                                            me.group(2))))
+                    continue
+                if "transmit failed" in low or "general failure" in low:
+                    seq += 1
+                    emit(ProbeResult(
+                        time.time(), seq, lost=True,
+                        reason=("transmit_failed" if "transmit failed" in low
+                                else "general_failure")))
             await proc.wait()
         except asyncio.CancelledError:
             _terminate(proc)
@@ -139,6 +185,7 @@ async def tcp_loop(host, port, interval, timeout, emit, stop):
         start = time.monotonic()
         successful = False
         rtt = None
+        reason = None
         try:
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(ip, port), timeout=timeout)
@@ -149,10 +196,13 @@ async def tcp_loop(host, port, interval, timeout, emit, stop):
                 await writer.wait_closed()
             except Exception:
                 pass
-        except (asyncio.TimeoutError, OSError):
-            pass
+        except asyncio.TimeoutError:
+            reason = "timeout"
+        except OSError as exc:
+            reason = f"error:{type(exc).__name__}"
 
         if stop.is_set():
             break
-        emit(ProbeResult(time.time(), seq, rtt_ms=rtt, lost=not successful))
+        emit(ProbeResult(time.time(), seq, rtt_ms=rtt, lost=not successful,
+                         reason=None if successful else (reason or "timeout")))
         await asyncio.sleep(max(interval, 0.0))

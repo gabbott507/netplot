@@ -39,7 +39,7 @@ from typing import Optional
 HEADER = [
     "ts_local", "ts_utc", "event", "agent", "host", "probe", "seq",
     "lost_streak", "loss_started_local", "outage_seconds", "rtt_ms",
-    "last_good_rtt_ms",
+    "last_good_rtt_ms", "reason",
 ]
 
 
@@ -125,6 +125,7 @@ class LossLog:
                     iso_local(st["start"]),
                     f"{result.ts - st['start']:.3f}",
                     "", "" if st["last_rtt"] is None else st["last_rtt"],
+                    getattr(result, "reason", None) or "",
                 ])
             else:
                 if st["streak"] > 0:
@@ -136,6 +137,7 @@ class LossLog:
                         ("" if result.rtt_ms is None
                          else round(result.rtt_ms, 2)),
                         "" if st["last_rtt"] is None else st["last_rtt"],
+                        getattr(result, "reason", None) or "",
                     ])
                     st["streak"] = 0
                     st["start"] = None

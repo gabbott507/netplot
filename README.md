@@ -223,10 +223,10 @@ keeps working while the server is unreachable. Default path:
 `config.txt` (default `loss-log.csv`, set `off` to disable).
 
 ```
-ts_local,ts_utc,event,agent,host,probe,seq,lost_streak,loss_started_local,outage_seconds,rtt_ms,last_good_rtt_ms
-2026-12-30T12:18:20.042-06:00,2026-12-30T18:18:20.042+00:00,loss,wintest,8.8.8.8,icmp,11,1,2026-12-30T12:18:20.042-06:00,0.000,,14.2
-2026-12-30T12:18:21.044-06:00,2026-12-30T18:18:21.044+00:00,loss,wintest,8.8.8.8,icmp,12,2,2026-12-30T12:18:20.042-06:00,1.002,,14.2
-2026-12-30T12:18:25.061-06:00,2026-12-30T18:18:25.061+00:00,recovered,wintest,8.8.8.8,icmp,16,5,2026-12-30T12:18:20.042-06:00,5.019,15.7,14.2
+ts_local,ts_utc,event,agent,host,probe,seq,lost_streak,loss_started_local,outage_seconds,rtt_ms,last_good_rtt_ms,reason
+2026-12-30T12:18:20.042-06:00,2026-12-30T18:18:20.042+00:00,loss,wintest,8.8.8.8,icmp,11,1,2026-12-30T12:18:20.042-06:00,0.000,,14.2,timeout
+2026-12-30T12:18:21.044-06:00,2026-12-30T18:18:21.044+00:00,loss,wintest,8.8.8.8,icmp,12,2,2026-12-30T12:18:20.042-06:00,1.002,,14.2,timeout
+2026-12-30T12:18:25.061-06:00,2026-12-30T18:18:25.061+00:00,recovered,wintest,8.8.8.8,icmp,16,5,2026-12-30T12:18:20.042-06:00,5.019,15.7,14.2,
 ```
 
 - `loss` row — one line per failed probe: `lost_streak` counts consecutive
@@ -235,11 +235,18 @@ ts_local,ts_utc,event,agent,host,probe,seq,lost_streak,loss_started_local,outage
 - `recovered` row — first successful probe after an outage: `lost_streak` is
   the total packets lost in that outage, `outage_seconds` its duration and
   `rtt_ms` the recovery RTT.
+- `reason` — why the probe failed. `timeout` means no reply arrived at all
+  (path blackholed or ICMP echo reply suppressed); `unreachable:<address>`
+  means a device at `<address>` (usually the local gateway or the ISP edge)
+  answered with ICMP unreachable; `ttl_expired:<address>` is an ICMP TTL
+  exceeded; `transmit_failed` / `general_failure` are a local Windows stack or
+  NIC failure. Empty on `recovered` rows and when the platform reports nothing.
 - Timestamps include milliseconds, the local UTC offset and a parallel UTC
   column, so the file can be mailed to an ISP without timezone ambiguity.
 
 **Export from the server.** Everything the server has recorded can be
-downloaded as CSV (one row per probe, latency and loss, `lost` = `yes`/`no`):
+downloaded as CSV (one row per probe, latency and loss, `lost` = `yes`/`no`,
+plus the same `reason` column on failed probes):
 
 - dashboard: the **Export CSV** button downloads the endpoint and window
   currently selected;

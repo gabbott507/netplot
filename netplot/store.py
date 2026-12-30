@@ -59,7 +59,8 @@ class Store:
                 ts REAL NOT NULL,
                 seq INTEGER NOT NULL,
                 rtt_ms REAL,
-                lost INTEGER NOT NULL DEFAULT 0
+                lost INTEGER NOT NULL DEFAULT 0,
+                reason TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_samples_ep_ts
                 ON samples (endpoint_id, ts);
@@ -85,6 +86,10 @@ class Store:
         if "agent_id" not in cols:
             self._conn.execute(
                 "ALTER TABLE endpoints ADD COLUMN agent_id INTEGER")
+        scols = [r[1] for r in self._conn.execute(
+                "PRAGMA table_info(samples)").fetchall()]
+        if "reason" not in scols:
+            self._conn.execute("ALTER TABLE samples ADD COLUMN reason TEXT")
         # ensure the built-in local agent exists
         cur = self._conn.execute(
             "INSERT OR IGNORE INTO agents (name, created) VALUES (?,?)",
@@ -211,20 +216,21 @@ class Store:
 
     # ------------------------------------------------------------------- samples
     def insert_sample(self, endpoint_id: int, ts: float, seq: int,
-                      rtt_ms: Optional[float], lost: bool):
+                      rtt_ms: Optional[float], lost: bool,
+                      reason: Optional[str] = None):
         with self._lock:
             self._conn.execute(
-                "INSERT INTO samples (endpoint_id, ts, seq, rtt_ms, lost) "
-                "VALUES (?,?,?,?,?)",
-                (endpoint_id, ts, seq, rtt_ms, 1 if lost else 0))
+                "INSERT INTO samples (endpoint_id, ts, seq, rtt_ms, lost, reason) "
+                "VALUES (?,?,?,?,?,?)",
+                (endpoint_id, ts, seq, rtt_ms, 1 if lost else 0, reason))
             self._conn.commit()
 
     def insert_samples_batch(self, rows: List[tuple]):
-        """rows: (endpoint_id, ts, seq, rtt_ms, lost)"""
+        """rows: (endpoint_id, ts, seq, rtt_ms, lost, reason)"""
         with self._lock:
             self._conn.executemany(
-                "INSERT INTO samples (endpoint_id, ts, seq, rtt_ms, lost) "
-                "VALUES (?,?,?,?,?)", rows)
+                "INSERT INTO samples (endpoint_id, ts, seq, rtt_ms, lost, reason) "
+                "VALUES (?,?,?,?,?,?)", rows)
             self._conn.commit()
 
     def fetch_samples(self, endpoint_id: int, since_ts: float,
@@ -233,7 +239,7 @@ class Store:
             limit = 5000
         with self._lock:
             rows = self._conn.execute(
-                "SELECT ts, seq, rtt_ms, lost FROM samples "
+                "SELECT ts, seq, rtt_ms, lost, reason FROM samples "
                 "WHERE endpoint_id=? AND ts>=? ORDER BY ts DESC LIMIT ?",
                 (endpoint_id, since_ts, limit)).fetchall()
         return [dict(r) for r in rows]
@@ -270,7 +276,7 @@ class Store:
     def export_rows(self, start_ts: float, end_ts: float,
                     endpoint_id: Optional[int] = None) -> List[dict]:
         """All samples in [start_ts, end_ts], oldest first, with endpoint info."""
-        sql = ("SELECT s.ts, s.seq, s.rtt_ms, s.lost, e.id AS endpoint_id, "
+        sql = ("SELECT s.ts, s.seq, s.rtt_ms, s.lost, s.reason, e.id AS endpoint_id, "
                "e.host AS host, e.name AS name, e.probe_type AS probe_type, "
                "COALESCE(a.name, '') AS agent "
                "FROM samples s "

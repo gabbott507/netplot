@@ -50,7 +50,8 @@ class Outbox:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     endpoint_id INTEGER NOT NULL,
                     ts REAL NOT NULL, seq INTEGER NOT NULL,
-                    rtt_ms REAL, lost INTEGER NOT NULL DEFAULT 0
+                    rtt_ms REAL, lost INTEGER NOT NULL DEFAULT 0,
+                    reason TEXT
                 );
                 CREATE TABLE IF NOT EXISTS hops (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -62,13 +63,19 @@ class Outbox:
                 """
             )
             self._conn.commit()
+            # older outboxes predate the reason column
+            cols = [r[1] for r in self._conn.execute(
+                "PRAGMA table_info(samples)").fetchall()]
+            if "reason" not in cols:
+                self._conn.execute("ALTER TABLE samples ADD COLUMN reason TEXT")
+                self._conn.commit()
 
-    def append_sample(self, endpoint_id, ts, seq, rtt_ms, lost):
+    def append_sample(self, endpoint_id, ts, seq, rtt_ms, lost, reason=None):
         with self._lock:
             self._conn.execute(
-                "INSERT INTO samples (endpoint_id, ts, seq, rtt_ms, lost) "
-                "VALUES (?,?,?,?,?)",
-                (endpoint_id, ts, seq, rtt_ms, 1 if lost else 0))
+                "INSERT INTO samples (endpoint_id, ts, seq, rtt_ms, lost, reason) "
+                "VALUES (?,?,?,?,?,?)",
+                (endpoint_id, ts, seq, rtt_ms, 1 if lost else 0, reason))
             self._conn.commit()
 
     def append_hop(self, endpoint_id, ts, hop, address, host, rtt_ms):
@@ -227,7 +234,8 @@ class Agent:
     async def _run_probe(self, ep: dict, stop_event: asyncio.Event):
         def emit(result):
             self.outbox.append_sample(
-                ep["id"], result.ts, result.seq, result.rtt_ms, result.lost)
+                ep["id"], result.ts, result.seq, result.rtt_ms, result.lost,
+                result.reason)
             if self.loss_log is not None:
                 self.loss_log.record(ep, result)
         interval = ep["interval"] or 1.0
@@ -279,7 +287,8 @@ class Agent:
         payload = {
             "samples": [
                 {"endpoint": r["endpoint_id"], "ts": r["ts"], "seq": r["seq"],
-                 "rtt_ms": r["rtt_ms"], "lost": bool(r["lost"])}
+                 "rtt_ms": r["rtt_ms"], "lost": bool(r["lost"]),
+                 "reason": r.get("reason")}
                 for r in sample_rows
             ],
             "hops": [

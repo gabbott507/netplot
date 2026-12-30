@@ -412,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
         samples = payload.get("samples") or []
         sample_rows = [
             (r["endpoint"], r["ts"], int(r.get("seq", 0)),
-             r.get("rtt_ms"), 1 if r.get("lost") else 0)
+             r.get("rtt_ms"), 1 if r.get("lost") else 0, r.get("reason"))
             for r in samples if r.get("endpoint") in allowed
         ]
         hops = payload.get("hops") or []

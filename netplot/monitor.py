@@ -92,7 +92,8 @@ class Monitor:
 
         def emit(result):
             self.store.insert_sample(
-                eid, result.ts, result.seq, result.rtt_ms, result.lost)
+                eid, result.ts, result.seq, result.rtt_ms, result.lost,
+                result.reason)
             if self.loss_log is not None:
                 self.loss_log.record(ep, result)
 
