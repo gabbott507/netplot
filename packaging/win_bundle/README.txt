@@ -4,7 +4,7 @@ This folder contains everything needed to run the netplot agent on 64-bit
 Windows (the embedded Python 3.12 runtime is included - no install required).
 
 SETUP
-  1. Edit config.txt  ->  set SERVER and TOKEN.
+  1. Edit config.txt  ->  set SERVER and TOKEN (no spaces around the =, nothing else on the line).
      (Get a token on the server with:
         python3 -m netplot agent-add --name <hostname> --server <server-url> )
   2. Run run-agent.bat to test in the foreground (a window stays open with logs).
