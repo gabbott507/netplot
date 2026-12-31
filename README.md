@@ -235,12 +235,19 @@ ts_local,ts_utc,event,agent,host,probe,seq,lost_streak,loss_started_local,outage
 - `recovered` row — first successful probe after an outage: `lost_streak` is
   the total packets lost in that outage, `outage_seconds` its duration and
   `rtt_ms` the recovery RTT.
-- `reason` — why the probe failed. `timeout` means no reply arrived at all
-  (path blackholed or ICMP echo reply suppressed); `unreachable:<address>`
+- `reason` — why the probe failed. ICMP: `timeout` means no reply arrived at
+  all (path blackholed or ICMP echo reply suppressed); `unreachable:<address>`
   means a device at `<address>` (usually the local gateway or the ISP edge)
   answered with ICMP unreachable; `ttl_expired:<address>` is an ICMP TTL
   exceeded; `transmit_failed` / `general_failure` are a local Windows stack or
-  NIC failure. Empty on `recovered` rows and when the platform reports nothing.
+  NIC failure. TCP: `connection_refused` (host answered with RST — the service
+  is down, the network is fine), `timeout` (no SYN-ACK), `dns_failed`,
+  `host_unreachable`, `network_unreachable`. Empty on `recovered` rows and when
+  the platform reports nothing.
+- Linux/macOS `ping` prints "no answer yet" before a probe has really failed,
+  and a "Destination Host Unreachable" for the same seq can follow a few
+  seconds later (ARP timeout). Those provisional markers are held back ~6 s so
+  the final reason is logged once per packet, with the original probe time.
 - Timestamps include milliseconds, the local UTC offset and a parallel UTC
   column, so the file can be mailed to an ISP without timezone ambiguity.
 
@@ -256,8 +263,8 @@ plus the same `reason` column on failed probes):
   (or `--from`/`--to` epoch seconds; `--out -` prints to stdout).
 
 The dashboard also shows a **Loss events** panel listing every run of lost
-probes in the selected window with exact local start/end times, duration and
-packet count.
+probes in the selected window with exact local start/end times, duration,
+packet count and the failure reason(s) (`timeout`, `unreachable:10.0.0.1`, …).
 
 ## Notes & limitations
 

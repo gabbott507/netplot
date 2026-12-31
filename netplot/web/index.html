@@ -152,7 +152,7 @@
     <div class="panel" style="margin-bottom:16px">
       <h2>Loss events <span class="muted" id="lossMeta"></span></h2>
       <table id="lossTable"></table>
-      <div class="note">Each run of lost probes in the selected window, with the exact local time it started and ended.</div>
+      <div class="note">Each run of lost probes in the selected window, with the exact local time it started and ended and why the probes failed (timeout, unreachable:&lt;address&gt;, ttl_expired, connection_refused, ...).</div>
     </div>
     <div class="panel" style="margin-bottom:16px">
       <h2>Agents <span class="muted">(remote monitors)</span></h2>
@@ -545,8 +545,10 @@ function renderLossEvents(samples) {
   let cur = null;
   for (const s of samples) {           // samples are oldest -> newest
     if (s.lost) {
-      if (!cur) cur = {start: s.ts, end: s.ts, n: 0};
+      if (!cur) cur = {start: s.ts, end: s.ts, n: 0, reasons: {}};
       cur.end = s.ts; cur.n += 1;
+      const rs = s.reason || "";
+      if (rs) cur.reasons[rs] = (cur.reasons[rs] || 0) + 1;
     } else if (cur) { eps.push(cur); cur = null; }
   }
   if (cur) eps.push(cur);
@@ -558,13 +560,19 @@ function renderLossEvents(samples) {
     return;
   }
   $("lossMeta").textContent = `(${eps.length})`;
+  const reasonText = (e) => {
+    const rs = Object.entries(e.reasons).sort((a, b) => b[1] - a[1]);
+    if (!rs.length) return "—";
+    return rs.map(([r, n]) => e.n > 1 ? `${r} ×${n}` : r).join(", ");
+  };
   const shown = eps.slice(0, 50);
   tbl.innerHTML = "<tr><th>Started (local)</th><th>Last loss (local)</th>" +
-    "<th>Duration</th><th class=\"num\">Lost</th></tr>" +
+    "<th>Duration</th><th class=\"num\">Lost</th><th>Reason</th></tr>" +
     shown.map(e => `<tr><td>${fmtDT(e.start)}</td><td>${fmtDT(e.end)}</td>` +
-      `<td>${fmtDur(e.end - e.start)}</td><td class="num bad">${e.n}</td></tr>`).join("") +
+      `<td>${fmtDur(e.end - e.start)}</td><td class="num bad">${e.n}</td>` +
+      `<td class="addr">${reasonText(e)}</td></tr>`).join("") +
     (eps.length > shown.length
-      ? `<tr><td colspan="4" class="muted">+${eps.length - shown.length} more — use Export CSV for the full list</td></tr>`
+      ? `<tr><td colspan="5" class="muted">+${eps.length - shown.length} more — use Export CSV for the full list</td></tr>`
       : "");
 }
 

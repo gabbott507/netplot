@@ -11,6 +11,7 @@ probe tick.  ``stop`` is an asyncio.Event the owning loop sets for shutdown.
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import re
 import socket
@@ -28,7 +29,9 @@ class ProbeResult:
     rtt_ms: Optional[float] = None
     lost: bool = False
     # why the probe failed: "timeout" (no reply at all), "unreachable:<src>",
-    # "ttl_expired:<src>", "transmit_failed", "general_failure", "error:<name>"
+    # "ttl_expired:<src>", "transmit_failed", "general_failure",
+    # "connection_refused", "dns_failed", "host_unreachable",
+    # "network_unreachable", "error:<name>"
     reason: Optional[str] = None
 
 
@@ -74,6 +77,14 @@ async def icmp_loop(host, interval, emit, stop):
 
 async def _icmp_posix_loop(host, interval, emit, stop):
     wait = max(2.0, interval)  # how long ping waits before declaring loss
+    # A "no answer yet" marker is provisional: ping prints it before the probe
+    # has actually failed, and an ICMP error ("Destination Host Unreachable")
+    # or a late reply for the same seq can still arrive afterwards (after the
+    # ARP timeout, typically a few seconds).  Hold each unanswered seq back for
+    # ``grace`` seconds so the real reason wins instead of logging both a
+    # timeout and an unreachable for the same packet.  The grace has to cover
+    # the kernel's ARP resolution timeout (~3-5 s) before the ICMP error shows.
+    grace = wait + 4.0
     while not stop.is_set():
         cmd = ["ping", "-n", "-O", "-i", str(interval), "-W", str(wait), host]
         try:
@@ -87,29 +98,47 @@ async def _icmp_posix_loop(host, interval, emit, stop):
             continue
 
         try:
-            unreachable_seq = {}
+            pending: dict[int, float] = {}   # seq -> time first seen unanswered
+            resolved: set[int] = set()       # seqs with a reply or an ICMP error
+
+            def flush(force: bool = False):
+                now = time.time()
+                for seq_no in list(pending):
+                    seen = pending[seq_no]
+                    if force or now - seen >= grace:
+                        pending.pop(seq_no, None)
+                        resolved.add(seq_no)
+                        emit(ProbeResult(seen, seq_no, lost=True,
+                                         reason="timeout"))
+
             async for raw in proc.stdout:
                 line = raw.decode(errors="replace").strip()
                 m = _REPLY_RE.search(line)
                 if m:
-                    emit(ProbeResult(time.time(), int(m.group(1)),
+                    seq_no = int(m.group(1))
+                    pending.pop(seq_no, None)
+                    resolved.add(seq_no)
+                    emit(ProbeResult(time.time(), seq_no,
                                      rtt_ms=float(m.group(2))))
+                    flush()
                     continue
                 m3 = _POSIX_UNREACH_RE.search(line)
                 if m3:
                     seq_no = int(m3.group(2))
-                    unreachable_seq[seq_no] = True
+                    pending.pop(seq_no, None)
+                    resolved.add(seq_no)
                     emit(ProbeResult(time.time(), seq_no, lost=True,
                                      reason=_classify_error(m3.group(1),
                                                             m3.group(3))))
+                    flush()
                     continue
                 m2 = _OSS_RE.search(line)
                 if m2:
                     seq_no = int(m2.group(1))
-                    if unreachable_seq.pop(seq_no, None):
-                        continue
-                    emit(ProbeResult(time.time(), seq_no, lost=True,
-                                     reason="timeout"))
+                    if seq_no not in resolved and seq_no not in pending:
+                        pending[seq_no] = time.time()
+                flush()
+            flush(force=True)
             await proc.wait()
         except asyncio.CancelledError:
             _terminate(proc)
@@ -198,8 +227,17 @@ async def tcp_loop(host, port, interval, timeout, emit, stop):
                 pass
         except asyncio.TimeoutError:
             reason = "timeout"
+        except ConnectionRefusedError:
+            reason = "connection_refused"
+        except socket.gaierror:
+            reason = "dns_failed"
         except OSError as exc:
-            reason = f"error:{type(exc).__name__}"
+            if exc.errno == errno.EHOSTUNREACH:
+                reason = "host_unreachable"
+            elif exc.errno == errno.ENETUNREACH:
+                reason = "network_unreachable"
+            else:
+                reason = f"error:{type(exc).__name__}"
 
         if stop.is_set():
             break
