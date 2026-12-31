@@ -143,7 +143,10 @@ right tools and output parsers, so the **same** agent command runs on Linux,
 macOS, or Windows:
 
 - **ICMP ping** — Linux/macOS use the iputils `ping` (`-n -O -i`); Windows uses
-  `ping -t`, parsing `Reply from ... time=Nms` and `Request timed out.` lines.
+  `ping -t -w <interval_ms>`, parsing `Reply from ... time=Nms` and
+  `Request timed out.` lines. The `-w` timeout is the probe interval so a lost
+  probe costs about one interval, not Windows' 4 s default, and a lost row is
+  stamped with its send time (print time minus the wait).
 - **Route / per-hop table** — Linux/macOS use `traceroute`; Windows uses
   `tracert -h 20`, parsing its 3-column hop format (including `<1 ms` and `*`).
 - **TCP probe** — stdlib asyncio sockets; fully cross-platform.
@@ -154,7 +157,10 @@ Requirements per platform:
   (present by default). No admin rights, no inbound ports, no native deps.
 
 Note: on Windows, `ping -t` paces itself at about one probe per second (there is
-no sub-second interval), independent of the configured `interval`.
+no sub-second interval), independent of the configured `interval`; the interval
+still sets the `-w` reply timeout. With the default 4 s timeout an outage of one
+lost probe shows as a ~5 s gap between successful replies; with `-w` set to the
+interval the gap is close to the real outage length.
 
 
 ## CLI reference

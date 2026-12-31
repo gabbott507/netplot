@@ -70,7 +70,7 @@ def _terminate(proc: asyncio.subprocess.Process):
 async def icmp_loop(host, interval, emit, stop):
     """ICMP ping with OS-specific command and parser."""
     if IS_WINDOWS:
-        await _icmp_windows_loop(host, emit, stop)
+        await _icmp_windows_loop(host, interval, emit, stop)
     else:
         await _icmp_posix_loop(host, interval, emit, stop)
 
@@ -147,12 +147,23 @@ async def _icmp_posix_loop(host, interval, emit, stop):
         await asyncio.sleep(max(interval, 1.0))
 
 
-async def _icmp_windows_loop(host, emit, stop):
-    """Windows ping -t never stops on its own; it paces itself (~1/sec)."""
+async def _icmp_windows_loop(host, interval, emit, stop):
+    """Windows ping -t never stops on its own; it paces itself (~1/sec).
+
+    -w bounds how long ping waits for one reply.  Without it Windows waits
+    4 s before printing "Request timed out", so a single lost probe makes a
+    ~5 s hole in the record and outage durations are overstated by ~4 s.
+    Setting -w to the probe interval keeps the cadence near 1 probe/s even
+    while probes are failing, and lets a lost row be stamped with its send
+    time (print time minus the wait).
+    """
+    wait_s = max(interval or 1.0, 0.25)
+    wait_ms = int(round(wait_s * 1000))
+    args = ["ping", "-t", "-w", str(wait_ms), host]
     while not stop.is_set():
         try:
             proc = await asyncio.create_subprocess_exec(
-                "ping", "-t", host,
+                *args,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
             )
@@ -172,7 +183,9 @@ async def _icmp_windows_loop(host, emit, stop):
                 low = line.lower()
                 if "timed out" in low or "no reply" in low:
                     seq += 1
-                    emit(ProbeResult(time.time(), seq, lost=True,
+                    # ping prints this after waiting -w; the probe was sent
+                    # wait_s earlier, so stamp the failure at its send time.
+                    emit(ProbeResult(time.time() - wait_s, seq, lost=True,
                                      reason="timeout"))
                     continue
                 me = _WIN_ERR_RE.search(line)
